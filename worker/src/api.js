@@ -1,6 +1,7 @@
 // مسیرهای داده‌ی شخصی AiHive:  /api/*
 // همه‌ی مسیرها اول requireUser رو رد می‌کنن؛ بدون توکن معتبر جواب 401 می‌گیرن.
 // هر هندلر (request, env, user) می‌گیره و فقط باید با user.id سراغ دیتابیس بره.
+// هر جدول شخصی جدید حتماً ستون user_id داشته باشه؛ با حذف حساب خودکار پاک می‌شه (auth.js).
 
 import { requireUser } from "./auth.js";
 
@@ -17,6 +18,12 @@ const SCHEMA = [
     user_id INTEGER PRIMARY KEY,
     display_name TEXT NOT NULL DEFAULT '',
     bio TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    user_id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL DEFAULT '{}',
     updated_at INTEGER NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`,
@@ -41,6 +48,7 @@ async function readBody(request) {
 
 const MAX_NAME = 40;
 const MAX_BIO = 300;
+const MAX_SETTINGS = 20000; // بایت (طول متن JSON)
 
 async function loadProfile(env, user) {
   const row = await env.DB.prepare("SELECT display_name, bio FROM profiles WHERE user_id = ?")
@@ -80,11 +88,43 @@ async function putProfile(request, env, user) {
   return json({ ok: true, profile: { username: user.username, display_name: name, bio } });
 }
 
+// تنظیمات: یک آبجکت JSON آزاد برای هر کاربر ({"settings": {...}})
+async function getSettings(request, env, user) {
+  const row = await env.DB.prepare("SELECT data FROM settings WHERE user_id = ?").bind(user.id).first();
+  let settings = {};
+  try {
+    if (row) settings = JSON.parse(row.data);
+  } catch {
+    settings = {};
+  }
+  return json({ ok: true, settings });
+}
+
+async function putSettings(request, env, user) {
+  const body = await readBody(request);
+  const s = body && body.settings;
+  if (!s || typeof s !== "object" || Array.isArray(s)) return json({ ok: false, error: "bad_settings" }, 400);
+
+  const text = JSON.stringify(s);
+  if (text.length > MAX_SETTINGS) return json({ ok: false, error: "settings_too_big" }, 400);
+
+  await env.DB.prepare(
+    `INSERT INTO settings (user_id, data, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+  )
+    .bind(user.id, text, Math.floor(Date.now() / 1000))
+    .run();
+
+  return json({ ok: true, settings: s });
+}
+
 // جدول مسیرها: "METHOD /api/path" -> هندلر. مسیرهای بعدی (personas، ...) اینجا اضافه می‌شن.
 const routes = {
   "GET /api/ping": async (request, env, user) => json({ ok: true, user_id: user.id }),
   "GET /api/profile": getProfile,
   "PUT /api/profile": putProfile,
+  "GET /api/settings": getSettings,
+  "PUT /api/settings": putSettings,
 };
 
 export async function handleApi(request, env, url) {

@@ -9,8 +9,8 @@ const MIN_PASS = 8;
 const MAX_PASS = 128;
 const DUMMY_SALT = "00000000000000000000000000000000";
 
-// جدول‌های داده‌ی شخصی (ستون user_id دارن)؛ هر جدول جدید رو اینجا اضافه کن تا با حذف حساب پاک بشه
-const USER_TABLES = ["profiles"];
+// جدول‌هایی که داده‌ی شخصی نیستن؛ بقیه‌ی جدول‌هایی که ستون user_id دارن با حذف حساب خودکار پاک می‌شن
+const SYSTEM_TABLES = ["users", "sessions", "attempts"];
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -281,7 +281,26 @@ async function changePassword(request, env) {
   return json({ ok: true });
 }
 
-// حذف حساب: رمز لازمه؛ همه‌ی داده‌های کاربر (USER_TABLES) و نشست‌ها و خود کاربر پاک می‌شن
+// همه‌ی جدول‌های شخصی (ستون user_id دارن، غیر از SYSTEM_TABLES) رو برای این کاربر خالی می‌کنه
+async function deleteUserData(env, userId) {
+  const tables = await env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'"
+  ).all();
+  for (const t of tables.results || []) {
+    const name = t.name;
+    if (SYSTEM_TABLES.includes(name) || !/^[a-z0-9_]+$/.test(name)) continue;
+    try {
+      const cols = await env.DB.prepare(`PRAGMA table_info(${name})`).all();
+      if ((cols.results || []).some((c) => c.name === "user_id")) {
+        await env.DB.prepare(`DELETE FROM ${name} WHERE user_id = ?`).bind(userId).run();
+      }
+    } catch {
+      // این جدول رد می‌شه
+    }
+  }
+}
+
+// حذف حساب: رمز لازمه؛ همه‌ی داده‌های کاربر و نشست‌ها و خود کاربر پاک می‌شن
 async function deleteAccount(request, env) {
   const user = await requireUser(request, env);
   if (!user) return json({ ok: false, error: "unauthorized" }, 401);
@@ -295,13 +314,7 @@ async function deleteAccount(request, env) {
   if (check !== true) return check;
 
   await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id).run();
-  for (const table of USER_TABLES) {
-    try {
-      await env.DB.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(user.id).run();
-    } catch {
-      // جدول هنوز ساخته نشده؛ چیزی برای پاک‌کردن نیست
-    }
-  }
+  await deleteUserData(env, user.id);
   await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id).run();
   await env.DB.prepare("DELETE FROM attempts WHERE key IN (?, ?)").bind(key, `pw:${user.id}`).run();
   return json({ ok: true });
