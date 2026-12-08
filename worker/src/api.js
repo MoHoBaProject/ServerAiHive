@@ -11,9 +11,80 @@ function json(obj, status = 200) {
   });
 }
 
-// جدول مسیرها: "METHOD /api/path" -> هندلر. مسیرهای بعدی (profile، personas، ...) اینجا اضافه می‌شن.
+// ---- جدول‌های داده‌ی شخصی (اولین بار خودکار ساخته می‌شن) ----
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS profiles (
+    user_id INTEGER PRIMARY KEY,
+    display_name TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+];
+
+let apiSchemaReady = false;
+
+async function ensureApiSchema(env) {
+  if (apiSchemaReady) return;
+  await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+  apiSchemaReady = true;
+}
+
+async function readBody(request) {
+  try {
+    const body = await request.json();
+    return body && typeof body === "object" ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+const MAX_NAME = 40;
+const MAX_BIO = 300;
+
+async function loadProfile(env, user) {
+  const row = await env.DB.prepare("SELECT display_name, bio FROM profiles WHERE user_id = ?")
+    .bind(user.id)
+    .first();
+  return {
+    username: user.username,
+    display_name: row ? row.display_name : "",
+    bio: row ? row.bio : "",
+  };
+}
+
+async function getProfile(request, env, user) {
+  return json({ ok: true, profile: await loadProfile(env, user) });
+}
+
+async function putProfile(request, env, user) {
+  const body = await readBody(request);
+  if (!body) return json({ ok: false, error: "bad_json" }, 400);
+
+  const current = await loadProfile(env, user);
+  const name = typeof body.display_name === "string" ? body.display_name.trim() : current.display_name;
+  const bio = typeof body.bio === "string" ? body.bio.trim() : current.bio;
+  if (name.length > MAX_NAME) return json({ ok: false, error: "bad_display_name" }, 400);
+  if (bio.length > MAX_BIO) return json({ ok: false, error: "bad_bio" }, 400);
+
+  await env.DB.prepare(
+    `INSERT INTO profiles (user_id, display_name, bio, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       display_name = excluded.display_name,
+       bio = excluded.bio,
+       updated_at = excluded.updated_at`
+  )
+    .bind(user.id, name, bio, Math.floor(Date.now() / 1000))
+    .run();
+
+  return json({ ok: true, profile: { username: user.username, display_name: name, bio } });
+}
+
+// جدول مسیرها: "METHOD /api/path" -> هندلر. مسیرهای بعدی (personas، ...) اینجا اضافه می‌شن.
 const routes = {
   "GET /api/ping": async (request, env, user) => json({ ok: true, user_id: user.id }),
+  "GET /api/profile": getProfile,
+  "PUT /api/profile": putProfile,
 };
 
 export async function handleApi(request, env, url) {
@@ -21,6 +92,7 @@ export async function handleApi(request, env, url) {
   try {
     const user = await requireUser(request, env);
     if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+    await ensureApiSchema(env);
     const handler = routes[`${request.method} ${url.pathname}`];
     if (!handler) return json({ ok: false, error: "not_found" }, 404);
     return await handler(request, env, user);
