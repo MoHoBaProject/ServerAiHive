@@ -1,5 +1,5 @@
 // احراز هویت AiHive
-// POST /auth/register  POST /auth/login  POST /auth/logout  GET /auth/me
+// POST /auth/register  POST /auth/login  POST /auth/logout  GET /auth/me  POST /auth/password
 // دیتابیس: D1 با binding به نام DB (جدول‌ها اولین بار خودکار ساخته می‌شن)
 
 const ITERATIONS = 100000; // سقف PBKDF2 در Workers
@@ -237,6 +237,42 @@ async function me(request, env) {
   return json({ ok: true, user: { id: user.id, username: user.username, created_at: user.created_at } });
 }
 
+// تغییر رمز: رمز قدیمی لازمه؛ بقیه‌ی نشست‌های این کاربر بسته می‌شن (نشست فعلی می‌مونه)
+async function changePassword(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+
+  const body = await readBody(request);
+  if (!body) return json({ ok: false, error: "bad_json" }, 400);
+
+  const oldPass = typeof body.old_password === "string" ? body.old_password : "";
+  const newPass = typeof body.new_password === "string" ? body.new_password : "";
+  if (newPass.length < MIN_PASS || newPass.length > MAX_PASS) {
+    return json({ ok: false, error: "bad_password" }, 400);
+  }
+
+  const key = `pw:${user.id}`;
+  if (await isBlocked(env, key, 5)) return json({ ok: false, error: "too_many_requests" }, 429);
+
+  const row = await env.DB.prepare("SELECT pass_hash, salt FROM users WHERE id = ?").bind(user.id).first();
+  if (!row) return json({ ok: false, error: "unauthorized" }, 401);
+
+  const oldHash = await hashPassword(oldPass.slice(0, MAX_PASS), row.salt);
+  if (!safeEqualHex(oldHash, row.pass_hash)) {
+    await bump(env, key, 900);
+    return json({ ok: false, error: "invalid_credentials" }, 401);
+  }
+
+  const salt = randomHex(16);
+  const hash = await hashPassword(newPass, salt);
+  await env.DB.prepare("UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?").bind(hash, salt, user.id).run();
+  await env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+    .bind(user.id, await sha256Hex(bearer(request)))
+    .run();
+  await env.DB.prepare("DELETE FROM attempts WHERE key = ?").bind(key).run();
+  return json({ ok: true });
+}
+
 export async function handleAuth(request, env, url) {
   if (!env.DB) return json({ ok: false, error: "db_not_configured" }, 500);
   try {
@@ -246,6 +282,7 @@ export async function handleAuth(request, env, url) {
     if (route === "POST /auth/login") return await login(request, env);
     if (route === "POST /auth/logout") return await logout(request, env);
     if (route === "GET /auth/me") return await me(request, env);
+    if (route === "POST /auth/password") return await changePassword(request, env);
     return json({ ok: false, error: "not_found" }, 404);
   } catch {
     return json({ ok: false, error: "server_error" }, 500);
