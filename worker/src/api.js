@@ -7,6 +7,7 @@ import { requireUser } from "./auth.js";
 import { GITHUB_SCHEMA, githubRoutes } from "./github.js";
 import { LINKED_SCHEMA, linkedRoutes } from "./linked.js";
 import { ACTIVITY_SCHEMA, activityRoutes } from "./activity.js";
+import { PERSONA_SCHEMA, personaRoutes } from "./persona.js";
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -39,6 +40,7 @@ const SCHEMA = [
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS personas_user ON personas (user_id)`,
+  PERSONA_SCHEMA,
   GITHUB_SCHEMA,
   LINKED_SCHEMA,
   ...ACTIVITY_SCHEMA,
@@ -165,7 +167,7 @@ async function postPersona(request, env, user) {
 }
 
 // body: {id, name, content}
-async function putPersona(request, env, user) {
+async function putPersonaOld(request, env, user) {
   const body = await readBody(request);
   const f = personaFields(body);
   if (f.error) return json({ ok: false, error: f.error }, 400);
@@ -195,8 +197,9 @@ const routes = {
   "PUT /api/settings": putSettings,
   "GET /api/personas": getPersonas,
   "POST /api/personas": postPersona,
-  "PUT /api/personas": putPersona,
+  "PUT /api/personas": putPersonaOld,
   "DELETE /api/personas": deletePersona,
+  ...personaRoutes,
   ...githubRoutes,
   ...linkedRoutes,
   ...activityRoutes,
