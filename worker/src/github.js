@@ -119,10 +119,36 @@ async function getFiles(request, env, user) {
   return json({ ok: true, files: data.map((f) => ({ name: f.name, path: f.path, dir: f.type === "dir", size: f.size })) });
 }
 
+// GET /api/github/file?repo=owner/name&path=TODO.md[&ref=branch]  -> {ok, text}  (one text file, up to 200 KB)
+async function getFile(request, env, user) {
+  const query = new URL(request.url).searchParams;
+  const repo = query.get("repo") || "";
+  const ref = query.get("ref") || "";
+  const parts = (query.get("path") || "").split("/").filter(Boolean);
+  if (
+    !/^[\w-]+\/[\w.-]+$/.test(repo) ||
+    repo.endsWith("/..") ||
+    repo.endsWith("/.") ||
+    !parts.length ||
+    parts.some((p) => p === "." || p === "..") ||
+    !/^[\w./-]{0,100}$/.test(ref)
+  )
+    return json({ ok: false, error: "bad_path" }, 400);
+
+  const url = `/repos/${repo}/contents/${parts.map(encodeURIComponent).join("/")}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
+  const { data, error } = await asUser(env, user, url);
+  if (error) return error;
+  if (Array.isArray(data) || data.type !== "file" || typeof data.content !== "string") return json({ ok: false, error: "not_a_file" }, 400);
+  if (data.size > 200000) return json({ ok: false, error: "file_too_big" }, 400);
+  const bytes = Uint8Array.from(atob(data.content.replace(/\s/g, "")), (c) => c.charCodeAt(0));
+  return json({ ok: true, text: new TextDecoder().decode(bytes) });
+}
+
 export const githubRoutes = {
   "GET /api/github": getLink,
   "PUT /api/github": putLink,
   "DELETE /api/github": deleteLink,
   "GET /api/github/repos": getRepos,
   "GET /api/github/files": getFiles,
+  "GET /api/github/file": getFile,
 };
