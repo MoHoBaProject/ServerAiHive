@@ -6,6 +6,7 @@
 import { requireUser } from "./auth.js";
 import { GITHUB_SCHEMA, githubRoutes } from "./github.js";
 import { LINKED_SCHEMA, linkedRoutes } from "./linked.js";
+import { ACTIVITY_SCHEMA, activityRoutes } from "./activity.js";
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -40,6 +41,7 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS personas_user ON personas (user_id)`,
   GITHUB_SCHEMA,
   LINKED_SCHEMA,
+  ...ACTIVITY_SCHEMA,
 ];
 
 let apiSchemaReady = false;
@@ -197,6 +199,7 @@ const routes = {
   "DELETE /api/personas": deletePersona,
   ...githubRoutes,
   ...linkedRoutes,
+  ...activityRoutes,
 };
 
 export async function handleApi(request, env, url) {
