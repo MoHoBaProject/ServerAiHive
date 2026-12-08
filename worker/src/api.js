@@ -27,6 +27,15 @@ const SCHEMA = [
     updated_at INTEGER NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`,
+  `CREATE TABLE IF NOT EXISTS personas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS personas_user ON personas (user_id)`,
 ];
 
 let apiSchemaReady = false;
@@ -49,6 +58,8 @@ async function readBody(request) {
 const MAX_NAME = 40;
 const MAX_BIO = 300;
 const MAX_SETTINGS = 20000; // بایت (طول متن JSON)
+const MAX_PERSONAS = 20;
+const MAX_PERSONA_TEXT = 8000;
 
 async function loadProfile(env, user) {
   const row = await env.DB.prepare("SELECT display_name, bio FROM profiles WHERE user_id = ?")
@@ -118,13 +129,68 @@ async function putSettings(request, env, user) {
   return json({ ok: true, settings: s });
 }
 
-// جدول مسیرها: "METHOD /api/path" -> هندلر. مسیرهای بعدی (personas، ...) اینجا اضافه می‌شن.
+// Personas: every query is limited to user.id
+function personaFields(body) {
+  const name = body && typeof body.name === "string" ? body.name.trim() : "";
+  const content = body && typeof body.content === "string" ? body.content : "";
+  if (!name || name.length > MAX_NAME) return { error: "bad_name" };
+  if (content.length > MAX_PERSONA_TEXT) return { error: "bad_content" };
+  return { name, content };
+}
+
+async function getPersonas(request, env, user) {
+  const { results } = await env.DB.prepare("SELECT id, name, content FROM personas WHERE user_id = ? ORDER BY id")
+    .bind(user.id)
+    .all();
+  return json({ ok: true, personas: results });
+}
+
+async function postPersona(request, env, user) {
+  const f = personaFields(await readBody(request));
+  if (f.error) return json({ ok: false, error: f.error }, 400);
+
+  const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM personas WHERE user_id = ?").bind(user.id).first();
+  if (count.n >= MAX_PERSONAS) return json({ ok: false, error: "too_many_personas" }, 400);
+
+  const r = await env.DB.prepare("INSERT INTO personas (user_id, name, content, updated_at) VALUES (?, ?, ?, ?)")
+    .bind(user.id, f.name, f.content, Math.floor(Date.now() / 1000))
+    .run();
+  return json({ ok: true, persona: { id: r.meta.last_row_id, name: f.name, content: f.content } });
+}
+
+// body: {id, name, content}
+async function putPersona(request, env, user) {
+  const body = await readBody(request);
+  const f = personaFields(body);
+  if (f.error) return json({ ok: false, error: f.error }, 400);
+
+  const id = Number(body.id);
+  const r = await env.DB.prepare("UPDATE personas SET name = ?, content = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+    .bind(f.name, f.content, Math.floor(Date.now() / 1000), id, user.id)
+    .run();
+  if (!r.meta.changes) return json({ ok: false, error: "not_found" }, 404);
+  return json({ ok: true, persona: { id, name: f.name, content: f.content } });
+}
+
+// DELETE /api/personas?id=1
+async function deletePersona(request, env, user) {
+  const id = Number(new URL(request.url).searchParams.get("id"));
+  const r = await env.DB.prepare("DELETE FROM personas WHERE id = ? AND user_id = ?").bind(id, user.id).run();
+  if (!r.meta.changes) return json({ ok: false, error: "not_found" }, 404);
+  return json({ ok: true });
+}
+
+// جدول مسیرها: "METHOD /api/path" -> هندلر. مسیرهای بعدی اینجا اضافه می‌شن.
 const routes = {
   "GET /api/ping": async (request, env, user) => json({ ok: true, user_id: user.id }),
   "GET /api/profile": getProfile,
   "PUT /api/profile": putProfile,
   "GET /api/settings": getSettings,
   "PUT /api/settings": putSettings,
+  "GET /api/personas": getPersonas,
+  "POST /api/personas": postPersona,
+  "PUT /api/personas": putPersona,
+  "DELETE /api/personas": deletePersona,
 };
 
 export async function handleApi(request, env, url) {
