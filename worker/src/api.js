@@ -8,6 +8,7 @@ import { GITHUB_SCHEMA, githubRoutes } from "./github.js";
 import { LINKED_SCHEMA, linkedRoutes } from "./linked.js";
 import { ACTIVITY_SCHEMA, activityRoutes } from "./activity.js";
 import { PERSONA_SCHEMA, personaRoutes } from "./persona.js";
+import { MAIL_SCHEMA, mailRoutes } from "./mailinfo.js";
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -41,6 +42,7 @@ const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS personas_user ON personas (user_id)`,
   PERSONA_SCHEMA,
+  MAIL_SCHEMA,
   GITHUB_SCHEMA,
   LINKED_SCHEMA,
   ...ACTIVITY_SCHEMA,
@@ -200,6 +202,7 @@ const routes = {
   "PUT /api/personas": putPersonaOld,
   "DELETE /api/personas": deletePersona,
   ...personaRoutes,
+  ...mailRoutes,
   ...githubRoutes,
   ...linkedRoutes,
   ...activityRoutes,
