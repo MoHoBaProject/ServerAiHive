@@ -1,6 +1,9 @@
-// AiHive notify Worker
+// AiHive Worker
 // POST /notify  با هدر  Authorization: Bearer <NOTIFY_SECRET>  و بدنه‌ی JSON: {"text":"..."}
-// پیام رو به تلگرام می‌فرسته. بقیه‌ی مسیرها 404.
+// پیام رو به تلگرام می‌فرسته.
+// /auth/*  ثبت‌نام و ورود کاربرها (فایل auth.js). بقیه‌ی مسیرها 404.
+
+import { handleAuth } from "./auth.js";
 
 const MAX_TEXT = 3500;
 
@@ -28,6 +31,8 @@ async function safeEqual(a, b) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/auth/")) return handleAuth(request, env, url);
 
     if (url.pathname !== "/notify") return json({ ok: false, error: "not_found" }, 404);
     if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
