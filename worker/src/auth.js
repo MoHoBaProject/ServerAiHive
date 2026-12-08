@@ -1,5 +1,5 @@
 // احراز هویت AiHive
-// POST /auth/register  POST /auth/login  POST /auth/logout  GET /auth/me  POST /auth/password
+// POST /auth/register  POST /auth/login  POST /auth/logout  GET /auth/me  POST /auth/password  POST /auth/delete
 // دیتابیس: D1 با binding به نام DB (جدول‌ها اولین بار خودکار ساخته می‌شن)
 
 const ITERATIONS = 100000; // سقف PBKDF2 در Workers
@@ -8,6 +8,9 @@ const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 const MIN_PASS = 8;
 const MAX_PASS = 128;
 const DUMMY_SALT = "00000000000000000000000000000000";
+
+// جدول‌های داده‌ی شخصی (ستون user_id دارن)؛ هر جدول جدید رو اینجا اضافه کن تا با حذف حساب پاک بشه
+const USER_TABLES = ["profiles"];
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -237,6 +240,19 @@ async function me(request, env) {
   return json({ ok: true, user: { id: user.id, username: user.username, created_at: user.created_at } });
 }
 
+// رمز فعلی رو چک می‌کنه؛ true یعنی درسته، وگرنه جواب خطا برمی‌گردونه (برای تغییر رمز و حذف حساب)
+async function checkPassword(env, user, password, key) {
+  if (await isBlocked(env, key, 5)) return json({ ok: false, error: "too_many_requests" }, 429);
+  const row = await env.DB.prepare("SELECT pass_hash, salt FROM users WHERE id = ?").bind(user.id).first();
+  if (!row) return json({ ok: false, error: "unauthorized" }, 401);
+  const hash = await hashPassword(password.slice(0, MAX_PASS), row.salt);
+  if (!safeEqualHex(hash, row.pass_hash)) {
+    await bump(env, key, 900);
+    return json({ ok: false, error: "invalid_credentials" }, 401);
+  }
+  return true;
+}
+
 // تغییر رمز: رمز قدیمی لازمه؛ بقیه‌ی نشست‌های این کاربر بسته می‌شن (نشست فعلی می‌مونه)
 async function changePassword(request, env) {
   const user = await requireUser(request, env);
@@ -252,16 +268,8 @@ async function changePassword(request, env) {
   }
 
   const key = `pw:${user.id}`;
-  if (await isBlocked(env, key, 5)) return json({ ok: false, error: "too_many_requests" }, 429);
-
-  const row = await env.DB.prepare("SELECT pass_hash, salt FROM users WHERE id = ?").bind(user.id).first();
-  if (!row) return json({ ok: false, error: "unauthorized" }, 401);
-
-  const oldHash = await hashPassword(oldPass.slice(0, MAX_PASS), row.salt);
-  if (!safeEqualHex(oldHash, row.pass_hash)) {
-    await bump(env, key, 900);
-    return json({ ok: false, error: "invalid_credentials" }, 401);
-  }
+  const check = await checkPassword(env, user, oldPass, key);
+  if (check !== true) return check;
 
   const salt = randomHex(16);
   const hash = await hashPassword(newPass, salt);
@@ -270,6 +278,32 @@ async function changePassword(request, env) {
     .bind(user.id, await sha256Hex(bearer(request)))
     .run();
   await env.DB.prepare("DELETE FROM attempts WHERE key = ?").bind(key).run();
+  return json({ ok: true });
+}
+
+// حذف حساب: رمز لازمه؛ همه‌ی داده‌های کاربر (USER_TABLES) و نشست‌ها و خود کاربر پاک می‌شن
+async function deleteAccount(request, env) {
+  const user = await requireUser(request, env);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+
+  const body = await readBody(request);
+  if (!body) return json({ ok: false, error: "bad_json" }, 400);
+  const password = typeof body.password === "string" ? body.password : "";
+
+  const key = `del:${user.id}`;
+  const check = await checkPassword(env, user, password, key);
+  if (check !== true) return check;
+
+  await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id).run();
+  for (const table of USER_TABLES) {
+    try {
+      await env.DB.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(user.id).run();
+    } catch {
+      // جدول هنوز ساخته نشده؛ چیزی برای پاک‌کردن نیست
+    }
+  }
+  await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id).run();
+  await env.DB.prepare("DELETE FROM attempts WHERE key IN (?, ?)").bind(key, `pw:${user.id}`).run();
   return json({ ok: true });
 }
 
@@ -283,6 +317,7 @@ export async function handleAuth(request, env, url) {
     if (route === "POST /auth/logout") return await logout(request, env);
     if (route === "GET /auth/me") return await me(request, env);
     if (route === "POST /auth/password") return await changePassword(request, env);
+    if (route === "POST /auth/delete") return await deleteAccount(request, env);
     return json({ ok: false, error: "not_found" }, 404);
   } catch {
     return json({ ok: false, error: "server_error" }, 500);
