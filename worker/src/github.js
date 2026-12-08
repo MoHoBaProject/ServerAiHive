@@ -29,7 +29,7 @@ async function aesKey(env) {
 const aad = (userId) => new TextEncoder().encode(String(userId));
 
 // The user's own token, or null when GitHub is not connected
-export async function userToken(env, user) {
+async function userToken(env, user) {
   if (!env.GH_KEY) return null;
   const row = await env.DB.prepare("SELECT iv, token FROM github_links WHERE user_id = ?").bind(user.id).first();
   if (!row) return null;
@@ -40,6 +40,11 @@ export async function userToken(env, user) {
   );
   return new TextDecoder().decode(plain);
 }
+
+const github = (token, path) =>
+  fetch(`https://api.github.com${path}`, {
+    headers: { authorization: `Bearer ${token}`, "user-agent": "AiHive", accept: "application/vnd.github+json" },
+  });
 
 async function getLink(request, env, user) {
   const row = await env.DB.prepare("SELECT login FROM github_links WHERE user_id = ?").bind(user.id).first();
@@ -56,9 +61,7 @@ async function putLink(request, env, user) {
   const token = body && typeof body.token === "string" ? body.token.trim() : "";
   if (!/^[A-Za-z0-9_]{20,255}$/.test(token)) return json({ ok: false, error: "bad_token" }, 400);
 
-  const res = await fetch("https://api.github.com/user", {
-    headers: { authorization: `Bearer ${token}`, "user-agent": "AiHive", accept: "application/vnd.github+json" },
-  });
+  const res = await github(token, "/user");
   if (res.status === 401) return json({ ok: false, error: "bad_token" }, 400);
   if (!res.ok) return json({ ok: false, error: "github_error" }, 502);
   const { login } = await res.json();
@@ -84,8 +87,42 @@ async function deleteLink(request, env, user) {
   return json({ ok: true, connected: false, login: "" });
 }
 
+// Calls GitHub with the user's token and turns errors into our error codes
+async function asUser(env, user, path) {
+  const token = await userToken(env, user);
+  if (!token) return { error: json({ ok: false, error: "github_not_connected" }, 400) };
+  const res = await github(token, path);
+  if (res.status === 401) return { error: json({ ok: false, error: "bad_token" }, 400) };
+  if (res.status === 404) return { error: json({ ok: false, error: "not_found" }, 404) };
+  if (!res.ok) return { error: json({ ok: false, error: "github_error" }, 502) };
+  return { data: await res.json() };
+}
+
+// GET /api/github/repos
+async function getRepos(request, env, user) {
+  const { data, error } = await asUser(env, user, "/user/repos?per_page=100&sort=pushed");
+  if (error) return error;
+  return json({ ok: true, repos: data.map((r) => ({ name: r.full_name, private: r.private })) });
+}
+
+// GET /api/github/files?repo=owner/name&path=dir
+async function getFiles(request, env, user) {
+  const query = new URL(request.url).searchParams;
+  const repo = query.get("repo") || "";
+  const parts = (query.get("path") || "").split("/").filter(Boolean);
+  if (!/^[\w-]+\/[\w.-]+$/.test(repo) || repo.endsWith("/..") || repo.endsWith("/.") || parts.some((p) => p === "." || p === ".."))
+    return json({ ok: false, error: "bad_path" }, 400);
+
+  const { data, error } = await asUser(env, user, `/repos/${repo}/contents/${parts.map(encodeURIComponent).join("/")}`);
+  if (error) return error;
+  if (!Array.isArray(data)) return json({ ok: false, error: "not_a_folder" }, 400);
+  return json({ ok: true, files: data.map((f) => ({ name: f.name, path: f.path, dir: f.type === "dir", size: f.size })) });
+}
+
 export const githubRoutes = {
   "GET /api/github": getLink,
   "PUT /api/github": putLink,
   "DELETE /api/github": deleteLink,
+  "GET /api/github/repos": getRepos,
+  "GET /api/github/files": getFiles,
 };
