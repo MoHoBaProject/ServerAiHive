@@ -4,6 +4,7 @@
 // هر جدول شخصی جدید حتماً ستون user_id داشته باشه؛ با حذف حساب خودکار پاک می‌شه (auth.js).
 
 import { requireUser } from "./auth.js";
+import { GITHUB_SCHEMA, githubRoutes } from "./github.js";
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -36,6 +37,7 @@ const SCHEMA = [
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS personas_user ON personas (user_id)`,
+  GITHUB_SCHEMA,
 ];
 
 let apiSchemaReady = false;
@@ -191,6 +193,7 @@ const routes = {
   "POST /api/personas": postPersona,
   "PUT /api/personas": putPersona,
   "DELETE /api/personas": deletePersona,
+  ...githubRoutes,
 };
 
 export async function handleApi(request, env, url) {
