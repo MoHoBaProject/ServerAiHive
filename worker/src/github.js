@@ -20,6 +20,14 @@ export const GITHUB_SCHEMA = `CREATE TABLE IF NOT EXISTS github_links (
 const toB64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const fromB64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
+// text -> base64 of its UTF-8 bytes (in chunks, so big files do not overflow the call stack)
+function utf8ToB64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 async function aesKey(env) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.GH_KEY));
   return crypto.subtle.importKey("raw", hash, "AES-GCM", false, ["encrypt", "decrypt"]);
@@ -175,6 +183,57 @@ async function getTree(request, env, user) {
   return json({ ok: true, truncated: !!data.truncated, tree });
 }
 
+// POST /api/github/push  body: {repo, branch, path, content, message, sha?}  -> {ok, sha}
+// One commit for one text file. `sha` = the blob sha of the file that is replaced (leave it out for a new file).
+async function postPush(request, env, user) {
+  let body = null;
+  try {
+    body = await request.json();
+  } catch {}
+  const text = (k) => (body && typeof body[k] === "string" ? body[k] : "");
+  const repo = text("repo");
+  const branch = text("branch");
+  const filePath = text("path");
+  const message = text("message").trim();
+  const sha = text("sha");
+  const content = body && typeof body.content === "string" ? body.content : null;
+  const parts = filePath.split("/");
+  if (
+    !goodRepo(repo) ||
+    !/^[\w./-]{1,100}$/.test(branch) ||
+    !filePath ||
+    parts.some((p) => !p || p === "." || p === "..") ||
+    content === null ||
+    content.length > 1000000 ||
+    !message ||
+    message.length > 300 ||
+    (sha && !/^[0-9a-f]{40}$/.test(sha))
+  )
+    return json({ ok: false, error: "bad_input" }, 400);
+
+  const token = await userToken(env, user);
+  if (!token) return json({ ok: false, error: "github_not_connected" }, 400);
+  const payload = { message, content: utf8ToB64(content), branch };
+  if (sha) payload.sha = sha;
+  const res = await fetch(`https://api.github.com/repos/${repo}/contents/${parts.map(encodeURIComponent).join("/")}`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "user-agent": "AiHive",
+      accept: "application/vnd.github+json",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 401) return json({ ok: false, error: "bad_token" }, 400);
+  if (res.status === 403) return json({ ok: false, error: "forbidden" }, 403);
+  if (res.status === 404) return json({ ok: false, error: "not_found" }, 404);
+  if (res.status === 409 || res.status === 422) return json({ ok: false, error: "conflict" }, 409);
+  if (!res.ok) return json({ ok: false, error: "github_error" }, 502);
+  const data = await res.json();
+  return json({ ok: true, sha: data && data.content && typeof data.content.sha === "string" ? data.content.sha : "" });
+}
+
 export const githubRoutes = {
   "GET /api/github": getLink,
   "PUT /api/github": putLink,
@@ -184,4 +243,5 @@ export const githubRoutes = {
   "GET /api/github/file": getFile,
   "GET /api/github/branches": getBranches,
   "GET /api/github/tree": getTree,
+  "POST /api/github/push": postPush,
 };
