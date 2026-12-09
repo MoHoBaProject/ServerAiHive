@@ -50,6 +50,7 @@ async function getMail(request, env, user) {
 }
 
 // body: {email, password}  (both empty = clear)
+// The email may be only the name part (for example aihive.vibemaster); the domain is added later when the account is created.
 async function putMail(request, env, user) {
   if (!env.GH_KEY) return json({ ok: false, error: "key_not_configured" }, 500);
   let body = null;
@@ -61,7 +62,7 @@ async function putMail(request, env, user) {
   const email = body && typeof body.email === "string" ? body.email.trim() : null;
   const password = body && typeof body.password === "string" ? body.password : null;
   if (email === null || password === null) return json({ ok: false, error: "bad_body" }, 400);
-  if (email.length > MAX_EMAIL || (email && !/^[^\s@]+@[^\s@]+$/.test(email))) return json({ ok: false, error: "bad_email" }, 400);
+  if (email.length > MAX_EMAIL || /\s/.test(email)) return json({ ok: false, error: "bad_email" }, 400);
   if (password.length > MAX_PASSWORD) return json({ ok: false, error: "bad_password" }, 400);
 
   if (!email && !password) {
