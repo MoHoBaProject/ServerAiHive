@@ -98,6 +98,8 @@ async function asUser(env, user, path) {
   return { data: await res.json() };
 }
 
+const goodRepo = (repo) => /^[\w-]+\/[\w.-]+$/.test(repo) && !repo.endsWith("/..") && !repo.endsWith("/.");
+
 // GET /api/github/repos
 async function getRepos(request, env, user) {
   const { data, error } = await asUser(env, user, "/user/repos?per_page=100&sort=pushed");
@@ -144,6 +146,35 @@ async function getFile(request, env, user) {
   return json({ ok: true, text: new TextDecoder().decode(bytes) });
 }
 
+// GET /api/github/branches?repo=owner/name  -> {ok, default, branches: [name]}  (first 100 branches)
+async function getBranches(request, env, user) {
+  const repo = new URL(request.url).searchParams.get("repo") || "";
+  if (!goodRepo(repo)) return json({ ok: false, error: "bad_path" }, 400);
+  const info = await asUser(env, user, `/repos/${repo}`);
+  if (info.error) return info.error;
+  const list = await asUser(env, user, `/repos/${repo}/branches?per_page=100`);
+  if (list.error) return list.error;
+  return json({
+    ok: true,
+    default: typeof info.data.default_branch === "string" ? info.data.default_branch : "",
+    branches: list.data.map((b) => b.name),
+  });
+}
+
+// GET /api/github/tree?repo=owner/name&ref=branch  -> {ok, truncated, tree: [{path, sha, size}]}  (files only, whole repo)
+async function getTree(request, env, user) {
+  const query = new URL(request.url).searchParams;
+  const repo = query.get("repo") || "";
+  const ref = query.get("ref") || "";
+  if (!goodRepo(repo) || !/^[\w./-]{1,100}$/.test(ref)) return json({ ok: false, error: "bad_path" }, 400);
+  const { data, error } = await asUser(env, user, `/repos/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+  if (error) return error;
+  const tree = (Array.isArray(data.tree) ? data.tree : [])
+    .filter((t) => t.type === "blob")
+    .map((t) => ({ path: t.path, sha: t.sha, size: t.size || 0 }));
+  return json({ ok: true, truncated: !!data.truncated, tree });
+}
+
 export const githubRoutes = {
   "GET /api/github": getLink,
   "PUT /api/github": putLink,
@@ -151,4 +182,6 @@ export const githubRoutes = {
   "GET /api/github/repos": getRepos,
   "GET /api/github/files": getFiles,
   "GET /api/github/file": getFile,
+  "GET /api/github/branches": getBranches,
+  "GET /api/github/tree": getTree,
 };
